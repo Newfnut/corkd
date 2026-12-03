@@ -363,6 +363,7 @@ function adjustQty(id, delta) {
   const cur = w.qtyOnHand || 0;
   const nq = Math.max(0, cur + delta);
   if (nq === cur) return;
+  if (delta < 0 && !confirm(`Take one bottle off ${w.producer}?`)) return;
   haptic('light');
   w.qtyOnHand = nq;
   refreshCellar(); refreshDetail();
