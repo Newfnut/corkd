@@ -275,7 +275,7 @@ function toggleFilter(k) {
 function inView(w, view) {
   if (view === 'wish') return !!w.want;
   if (w.want) return false;
-    if (view === 'rebuy') return (w.qtyOnHand || 0) <= 0;
+  if (view === 'rebuy') return !!w.keeper && (w.qtyOnHand || 0) <= 0;
   return true;
 }
 
@@ -339,6 +339,15 @@ function rowHTML(w) {
   const meta = [w.type, w.region].filter(Boolean).map(esc).join(' · ');
   const last = [w.lastPrice != null ? money(w.lastPrice) : '', w.lastStore ? esc(w.lastStore) : ''].filter(Boolean).join(' at ');
   const tags = (w.keeper ? `<span class="tag-keep">Keeper</span>` : '') + (w.rating > 0 ? `<span class="tag-stars">${'★'.repeat(w.rating)}</span>` : '');
+  const side = w.want
+    ? `<div class="wr-side"><button class="bought-btn" data-act="bought" data-id="${w.id}">Bought it</button></div>`
+    : `<div class="wr-side">
+      <div class="have ${qty > 0 ? '' : 'zero'}">Have: ${qty}</div>
+      <div class="wr-step">
+        <button class="wr-btn" data-act="dec" data-id="${w.id}" aria-label="One less" ${qty <= 0 ? 'disabled' : ''}>−</button>
+        <button class="wr-btn" data-act="inc" data-id="${w.id}" aria-label="One more">+</button>
+      </div>
+    </div>`;
   return `
   <div class="wine-row" data-id="${w.id}">
     ${thumb}
@@ -349,13 +358,7 @@ function rowHTML(w) {
       ${tags ? `<div class="wr-tags">${tags}</div>` : ''}
       ${last ? `<div class="wr-last">${last}</div>` : ''}
     </div>
-    <div class="wr-side">
-      <div class="have ${qty > 0 ? '' : 'zero'}">Have: ${qty}</div>
-      <div class="wr-step">
-        <button class="wr-btn" data-act="dec" data-id="${w.id}" aria-label="One less" ${qty <= 0 ? 'disabled' : ''}>−</button>
-        <button class="wr-btn" data-act="inc" data-id="${w.id}" aria-label="One more">+</button>
-      </div>
-    </div>
+    ${side}
   </div>`;
 }
 
@@ -535,60 +538,6 @@ function editDrinkNote(drinkId) {
   updateDoc(doc(db, wpath(S.detailId) + '/drinks/' + drinkId), { note: d.note }).catch(bgFail('Saving the note'));
 }
 
-function drinkRowHTML(d) {
-  return `<div class="p-row" data-drink="${d.id}"><div class="p-main"><div class="p-store">${fmtDate(d.date)}</div><div class="p-date">${d.note ? esc(d.note) : 'Tap to add a note'}</div></div></div>`;
-}
-
-async function loadDrinks(id) {
-  let list = [];
-  if (DEV) list = (S.devDrinks[id] || []).slice().reverse();
-  else {
-    const c = collection(db, wpath(id) + '/drinks');
-    try { list = (await withTimeout(getDocs(c), 8000)).docs.map(d => ({ id: d.id, ...d.data() })); }
-    catch (e) { try { list = (await getDocsFromCache(c)).docs.map(d => ({ id: d.id, ...d.data() })); } catch (e2) { list = []; } }
-  }
-  const ts = d => (d.createdAt && d.createdAt.toMillis) ? d.createdAt.toMillis() : Number.MAX_SAFE_INTEGER;
-  list.sort((a, b) => (b.date || '').localeCompare(a.date || '') || ts(b) - ts(a));
-  if (S.detailId === id) { S.drinks = list; S.drinksLoaded = true; refreshDetail(); }
-}
-
-function editDrinkNote(drinkId) {
-  const d = S.drinks.find(x => x.id === drinkId); if (!d) return;
-  const n = prompt('Note for this one (gifted, broke, miscount...)', d.note || '');
-  if (n === null) return;
-  d.note = n.trim();
-  refreshDetail();
-  if (DEV) return;
-  updateDoc(doc(db, wpath(S.detailId) + '/drinks/' + drinkId), { note: d.note }).catch(bgFail('Saving the note'));
-}
-
-function drinkRowHTML(d) {
-  return `<div class="p-row" data-drink="${d.id}"><div class="p-main"><div class="p-store">${fmtDate(d.date)}</div><div class="p-date">${d.note ? esc(d.note) : 'Tap to add a note'}</div></div></div>`;
-}
-
-async function loadDrinks(id) {
-  let list = [];
-  if (DEV) list = (S.devDrinks[id] || []).slice().reverse();
-  else {
-    const c = collection(db, wpath(id) + '/drinks');
-    try { list = (await withTimeout(getDocs(c), 8000)).docs.map(d => ({ id: d.id, ...d.data() })); }
-    catch (e) { try { list = (await getDocsFromCache(c)).docs.map(d => ({ id: d.id, ...d.data() })); } catch (e2) { list = []; } }
-  }
-  const ts = d => (d.createdAt && d.createdAt.toMillis) ? d.createdAt.toMillis() : Number.MAX_SAFE_INTEGER;
-  list.sort((a, b) => (b.date || '').localeCompare(a.date || '') || ts(b) - ts(a));
-  if (S.detailId === id) { S.drinks = list; S.drinksLoaded = true; refreshDetail(); }
-}
-
-function editDrinkNote(drinkId) {
-  const d = S.drinks.find(x => x.id === drinkId); if (!d) return;
-  const n = prompt('Note for this one (gifted, broke, miscount...)', d.note || '');
-  if (n === null) return;
-  d.note = n.trim();
-  refreshDetail();
-  if (DEV) return;
-  updateDoc(doc(db, wpath(S.detailId) + '/drinks/' + drinkId), { note: d.note }).catch(bgFail('Saving the note'));
-}
-
 async function loadPhoto(id) {
   const w = S.wines.find(x => x.id === id);
   if (DEV || !w || !w.hasPhoto || S.photoCache[id]) return;
@@ -675,7 +624,7 @@ function savePurchase(id) {
     if (p.store) batch.set(doc(db, settingsPath()), { stores: arrayUnion(p.store) }, { merge: true });
     batch.commit().catch(bgFail('Saving the purchase'));
   }
-  w.qtyOnHand = (w.qtyOnHand || 0) + p.qty; w.lastStore = p.store; w.lastPrice = lastPrice; w.want = false; w.want = false;
+  w.qtyOnHand = (w.qtyOnHand || 0) + p.qty; w.lastStore = p.store; w.lastPrice = lastPrice; w.want = false;
   refreshCellar();
   openDetail(id);
 }
