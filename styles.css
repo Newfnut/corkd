@@ -214,3 +214,5 @@ input,select,textarea{font-family:var(--font);-webkit-appearance:none;appearance
 .hide{display:none}
 .bought-btn{background:var(--accent);color:var(--accent-fg);font-size:13px;font-weight:600;padding:8px 12px;border-radius:12px;white-space:nowrap}
 .bought-btn:active{opacity:.85}
+.p-row[data-drink]{cursor:pointer;-webkit-tap-highlight-color:transparent}
+.p-row[data-drink]:active{background:var(--bg-secondary)}

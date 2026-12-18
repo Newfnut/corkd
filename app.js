@@ -36,7 +36,8 @@ const S = {
   q: '', type: 'All', view: 'main', fKeep: false, fStock: false,
   sheet: null, detailId: null,
   purchases: [], purchasesLoaded: false,
-  photoCache: {}, devPurch: {},
+  drinks: [], drinksLoaded: false,
+  photoCache: {}, devPurch: {}, devDrinks: {},
 };
 
 // ═══════════════════════════════════════════
@@ -366,9 +367,23 @@ function adjustQty(id, delta) {
   if (delta < 0 && !confirm(`Take one bottle off ${w.producer}?`)) return;
   haptic('light');
   w.qtyOnHand = nq;
+  const entry = delta < 0 ? { date: todayStr(), note: '' } : null;
+  let drinkId = null;
+  if (entry) {
+    drinkId = DEV ? 'dr' + Date.now() : doc(collection(db, wpath(id) + '/drinks')).id;
+    if (DEV) (S.devDrinks[id] = S.devDrinks[id] || []).push({ id: drinkId, ...entry });
+    if (S.detailId === id && S.drinksLoaded) S.drinks.unshift({ id: drinkId, ...entry });
+  }
   refreshCellar(); refreshDetail();
   if (DEV) return;
-  updateDoc(doc(db, wpath(id)), { qtyOnHand: nq, updatedAt: serverTimestamp() }).catch(bgFail('Quantity update'));
+  if (entry) {
+    const batch = writeBatch(db);
+    batch.update(doc(db, wpath(id)), { qtyOnHand: nq, updatedAt: serverTimestamp() });
+    batch.set(doc(db, wpath(id) + '/drinks/' + drinkId), { ...entry, createdAt: serverTimestamp() });
+    batch.commit().catch(bgFail('Quantity update'));
+  } else {
+    updateDoc(doc(db, wpath(id)), { qtyOnHand: nq, updatedAt: serverTimestamp() }).catch(bgFail('Quantity update'));
+  }
 }
 
 // ═══════════════════════════════════════════
@@ -417,9 +432,9 @@ function showSheetErr(msg) {
 
 // ─── Wine detail sheet ───────────────────────
 function openDetail(id) {
-  S.detailId = id; S.purchases = []; S.purchasesLoaded = false;
+  S.detailId = id; S.purchases = []; S.purchasesLoaded = false; S.drinks = []; S.drinksLoaded = false;
   openSheet('detail', detailHTML(), bindDetail);
-  loadPurchases(id); loadPhoto(id);
+  loadPurchases(id); loadDrinks(id); loadPhoto(id);
 }
 
 function refreshDetail() {
@@ -457,7 +472,9 @@ function detailHTML() {
   </div>`}
   <button class="btn-main" id="d-buy">${w.want ? 'Bought it' : 'Add purchase'}</button>
   <div class="edr-divider">Purchase history</div>
-  <div style="margin-top:6px">${hist}</div>`;
+  <div style="margin-top:6px">${hist}</div>
+  <div class="edr-divider">Drank history</div>
+  <div style="margin-top:6px">${!S.drinksLoaded ? `<div class="p-empty">Loading…</div>` : S.drinks.length ? S.drinks.map(drinkRowHTML).join('') : `<div class="p-empty">Nothing logged yet. Each time you tap − and confirm, it is recorded here.</div>`}</div>`;
 }
 
 function purchaseRowHTML(p) {
@@ -475,6 +492,7 @@ function bindDetail() {
   on('d-buy', 'click', () => openPurchaseSheet(S.detailId));
   on('d-dec', 'click', () => adjustQty(S.detailId, -1));
   on('d-inc', 'click', () => adjustQty(S.detailId, 1));
+  qAll('[data-drink]').forEach(el => el.addEventListener('click', () => editDrinkNote(el.dataset.drink)));
   on('d-photo', 'click', () => { const w = S.wines.find(x => x.id === S.detailId); const s = S.photoCache[S.detailId] || w?.thumbData; if (s) openPhotoLightbox(s); });
 }
 
@@ -488,6 +506,87 @@ async function loadPurchases(id) {
   }
   list.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
   if (S.detailId === id) { S.purchases = list; S.purchasesLoaded = true; refreshDetail(); }
+}
+
+function drinkRowHTML(d) {
+  return `<div class="p-row" data-drink="${d.id}"><div class="p-main"><div class="p-store">${fmtDate(d.date)}</div><div class="p-date">${d.note ? esc(d.note) : 'Tap to add a note'}</div></div></div>`;
+}
+
+async function loadDrinks(id) {
+  let list = [];
+  if (DEV) list = (S.devDrinks[id] || []).slice().reverse();
+  else {
+    const c = collection(db, wpath(id) + '/drinks');
+    try { list = (await withTimeout(getDocs(c), 8000)).docs.map(d => ({ id: d.id, ...d.data() })); }
+    catch (e) { try { list = (await getDocsFromCache(c)).docs.map(d => ({ id: d.id, ...d.data() })); } catch (e2) { list = []; } }
+  }
+  const ts = d => (d.createdAt && d.createdAt.toMillis) ? d.createdAt.toMillis() : Number.MAX_SAFE_INTEGER;
+  list.sort((a, b) => (b.date || '').localeCompare(a.date || '') || ts(b) - ts(a));
+  if (S.detailId === id) { S.drinks = list; S.drinksLoaded = true; refreshDetail(); }
+}
+
+function editDrinkNote(drinkId) {
+  const d = S.drinks.find(x => x.id === drinkId); if (!d) return;
+  const n = prompt('Note for this one (gifted, broke, miscount...)', d.note || '');
+  if (n === null) return;
+  d.note = n.trim();
+  refreshDetail();
+  if (DEV) return;
+  updateDoc(doc(db, wpath(S.detailId) + '/drinks/' + drinkId), { note: d.note }).catch(bgFail('Saving the note'));
+}
+
+function drinkRowHTML(d) {
+  return `<div class="p-row" data-drink="${d.id}"><div class="p-main"><div class="p-store">${fmtDate(d.date)}</div><div class="p-date">${d.note ? esc(d.note) : 'Tap to add a note'}</div></div></div>`;
+}
+
+async function loadDrinks(id) {
+  let list = [];
+  if (DEV) list = (S.devDrinks[id] || []).slice().reverse();
+  else {
+    const c = collection(db, wpath(id) + '/drinks');
+    try { list = (await withTimeout(getDocs(c), 8000)).docs.map(d => ({ id: d.id, ...d.data() })); }
+    catch (e) { try { list = (await getDocsFromCache(c)).docs.map(d => ({ id: d.id, ...d.data() })); } catch (e2) { list = []; } }
+  }
+  const ts = d => (d.createdAt && d.createdAt.toMillis) ? d.createdAt.toMillis() : Number.MAX_SAFE_INTEGER;
+  list.sort((a, b) => (b.date || '').localeCompare(a.date || '') || ts(b) - ts(a));
+  if (S.detailId === id) { S.drinks = list; S.drinksLoaded = true; refreshDetail(); }
+}
+
+function editDrinkNote(drinkId) {
+  const d = S.drinks.find(x => x.id === drinkId); if (!d) return;
+  const n = prompt('Note for this one (gifted, broke, miscount...)', d.note || '');
+  if (n === null) return;
+  d.note = n.trim();
+  refreshDetail();
+  if (DEV) return;
+  updateDoc(doc(db, wpath(S.detailId) + '/drinks/' + drinkId), { note: d.note }).catch(bgFail('Saving the note'));
+}
+
+function drinkRowHTML(d) {
+  return `<div class="p-row" data-drink="${d.id}"><div class="p-main"><div class="p-store">${fmtDate(d.date)}</div><div class="p-date">${d.note ? esc(d.note) : 'Tap to add a note'}</div></div></div>`;
+}
+
+async function loadDrinks(id) {
+  let list = [];
+  if (DEV) list = (S.devDrinks[id] || []).slice().reverse();
+  else {
+    const c = collection(db, wpath(id) + '/drinks');
+    try { list = (await withTimeout(getDocs(c), 8000)).docs.map(d => ({ id: d.id, ...d.data() })); }
+    catch (e) { try { list = (await getDocsFromCache(c)).docs.map(d => ({ id: d.id, ...d.data() })); } catch (e2) { list = []; } }
+  }
+  const ts = d => (d.createdAt && d.createdAt.toMillis) ? d.createdAt.toMillis() : Number.MAX_SAFE_INTEGER;
+  list.sort((a, b) => (b.date || '').localeCompare(a.date || '') || ts(b) - ts(a));
+  if (S.detailId === id) { S.drinks = list; S.drinksLoaded = true; refreshDetail(); }
+}
+
+function editDrinkNote(drinkId) {
+  const d = S.drinks.find(x => x.id === drinkId); if (!d) return;
+  const n = prompt('Note for this one (gifted, broke, miscount...)', d.note || '');
+  if (n === null) return;
+  d.note = n.trim();
+  refreshDetail();
+  if (DEV) return;
+  updateDoc(doc(db, wpath(S.detailId) + '/drinks/' + drinkId), { note: d.note }).catch(bgFail('Saving the note'));
 }
 
 async function loadPhoto(id) {
@@ -767,8 +866,12 @@ async function deleteWine() {
     const c = collection(db, wpath(id) + '/purchases');
     let snap;
     try { snap = await withTimeout(getDocs(c), 8000); } catch (e) { snap = await getDocsFromCache(c); }
+    const c2 = collection(db, wpath(id) + '/drinks');
+    let snap2;
+    try { snap2 = await withTimeout(getDocs(c2), 8000); } catch (e) { snap2 = await getDocsFromCache(c2); }
     const batch = writeBatch(db);
     snap.docs.forEach(d => batch.delete(d.ref));
+    snap2.docs.forEach(d => batch.delete(d.ref));
     batch.delete(doc(db, wpath(id) + '/photo/main'));
     batch.delete(doc(db, wpath(id)));
     batch.commit().catch(bgFail('Deleting the wine'));
